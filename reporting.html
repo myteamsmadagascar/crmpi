@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CRM Reporting Appels — Stats + Validation</title>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+
+<style>
+body{margin:0;font-family:system-ui;background:#f4f7ff;color:#0b1220}
+header{background:#0b57d0;color:#fff;padding:14px;font-weight:1000}
+.container{max-width:1400px;margin:auto;padding:14px}
+.card{background:#fff;border-radius:16px;padding:14px;margin-bottom:14px;box-shadow:0 12px 36px rgba(0,0,0,.1)}
+button{padding:8px 14px;border-radius:10px;border:none;font-weight:900;cursor:pointer}
+.primary{background:linear-gradient(90deg,#00c2ff,#22c55e)}
+.danger{background:#ff2d55;color:#fff}
+.save-btn{background:linear-gradient(90deg,#22c55e,#00c2ff)}
+.save-btn.saved{background:#16a34a;color:#fff}
+.badge{padding:4px 10px;border-radius:999px;background:#eef3ff;font-weight:900}
+table{width:100%;border-collapse:collapse}
+th,td{padding:6px;border-bottom:1px solid #eee;font-size:12px}
+th{background:#eef3ff}
+textarea{width:100%;min-height:36px}
+.kpis{display:flex;gap:16px;flex-wrap:wrap}
+.kpi{background:#f0f4ff;padding:10px 14px;border-radius:12px;font-weight:900}
+.tabs button{margin-right:6px}
+canvas{max-height:220px}
+.history{max-height:160px;overflow:auto;font-size:12px}
+</style>
+</head>
+
+<body>
+<header> CRM Reporting Appels — Statistiques & Validation</header>
+
+<div class="container">
+
+<div class="card">
+  <button class="primary" onclick="pickFile('replace')">Importer</button>
+  <button onclick="pickFile('append')">Injecter</button>
+  <button onclick="deleteSelected()" class="danger">Supprimer sélection</button>
+  <button onclick="exportExcel()">Exporter Excel</button>
+  <input type="file" id="file" hidden accept=".csv,.tsv,.txt">
+</div>
+
+<!-- KPIs -->
+<div class="card">
+  <div class="kpis" id="kpis"></div>
+</div>
+
+<!-- Graphiques -->
+<div class="card">
+  <div class="tabs">
+    <button onclick="setPeriod('day')">Jour</button>
+    <button onclick="setPeriod('week')">Semaine</button>
+    <button onclick="setPeriod('month')">Mois</button>
+  </div>
+  <canvas id="chart"></canvas>
+</div>
+
+<!-- Historique -->
+<div class="card">
+<b>Historique</b>
+<div class="history" id="history"></div>
+</div>
+
+<!-- Tableau CRM -->
+<div class="card">
+<table>
+<thead>
+<tr>
+<th><input type="checkbox" onclick="toggleAll(this)"></th>
+<th>Date</th>
+<th>Agent</th>
+<th>Tél</th>
+<th>Statut</th>
+<th>Questionnaire</th>
+<th>Réponse</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody id="tbody"></tbody>
+</table>
+</div>
+
+</div>
+
+<script>
+const STORE="CRM_DATA_V2";
+const STORE_H="CRM_HISTORY_V2";
+
+let DATA = JSON.parse(localStorage.getItem(STORE)||"[]");
+let HISTORY = JSON.parse(localStorage.getItem(STORE_H)||"[]");
+let KEYS = new Set(DATA.map(r=>r.__key));
+let PERIOD = "day";
+let chart;
+
+function log(action,key){
+  HISTORY.unshift({t:new Date().toLocaleString(),action,key});
+  HISTORY=HISTORY.slice(0,200);
+  localStorage.setItem(STORE_H,JSON.stringify(HISTORY));
+  renderHistory();
+}
+
+function renderHistory(){
+  history.innerHTML = HISTORY.map(h=>`<div>${h.t} — ${h.action}</div>`).join("") || "—";
+}
+
+function pickFile(mode){
+  file.dataset.mode=mode;
+  file.click();
+}
+
+file.onchange=async()=>{
+  const txt=await file.files[0].text();
+  parse(txt,file.dataset.mode);
+  file.value="";
+};
+
+function parse(txt,mode){
+  if(mode==="replace"){DATA=[];KEYS.clear();}
+  const lines=txt.split("\n").filter(l=>l.trim());
+  const sep=lines[0].includes("\t")?"\t":",";
+  const head=lines[0].split(sep);
+
+  lines.slice(1).forEach(l=>{
+    const cols=l.split(sep);
+    const r={};
+    head.forEach((h,i)=>r[h]=cols[i]||"");
+    const key=r.phone_number_dialed+"|"+r.call_date+"|"+r.status_name;
+    if(KEYS.has(key))return;
+    r.__key=key;
+    r.validated=false;
+    DATA.push(r);
+    KEYS.add(key);
+    log("Import",key);
+  });
+  save();
+  render();
+}
+
+function save(){
+  localStorage.setItem(STORE,JSON.stringify(DATA));
+}
+
+function toggleAll(cb){
+  document.querySelectorAll(".sel").forEach(c=>c.checked=cb.checked);
+}
+
+function deleteSelected(){
+  document.querySelectorAll("tbody tr").forEach(tr=>{
+    if(tr.querySelector(".sel").checked){
+      const key=tr.dataset.key;
+      DATA=DATA.filter(r=>r.__key!==key);
+      KEYS.delete(key);
+      log("Suppression",key);
+    }
+  });
+  save();
+  render();
+}
+
+function validateRow(btn){
+  const tr=btn.closest("tr");
+  const key=tr.dataset.key;
+  const r=DATA.find(x=>x.__key===key);
+  tr.querySelectorAll("textarea").forEach(t=>r[t.dataset.f]=t.value);
+  r.validated=true;
+  save();
+  log("Validation",key);
+  render();
+}
+
+function periodKey(date){
+  const d=new Date(date);
+  if(PERIOD==="day") return d.toISOString().slice(0,10);
+  if(PERIOD==="month") return d.toISOString().slice(0,7);
+  const w=Math.ceil((((d-new Date(d.getFullYear(),0,1))/86400000)+new Date(d.getFullYear(),0,1).getDay()+1)/7);
+  return d.getFullYear()+"-W"+w;
+}
+
+function renderStats(){
+  const rows=DATA.filter(r=>r.validated);
+  const total=rows.length;
+  const agents=[...new Set(rows.map(r=>r.user))].length;
+
+  kpis.innerHTML=`
+    <div class="kpi">Appels validés : ${total}</div>
+    <div class="kpi">Agents actifs : ${agents}</div>
+  `;
+
+  const map={};
+  rows.forEach(r=>{
+    const k=periodKey(r.call_date);
+    map[k]=(map[k]||0)+1;
+  });
+
+  if(chart)chart.destroy();
+  chart=new Chart(document.getElementById("chart"),{
+    type:"bar",
+    data:{labels:Object.keys(map),datasets:[{data:Object.values(map)}]},
+    options:{plugins:{legend:{display:false}}}
+  });
+}
+
+function setPeriod(p){
+  PERIOD=p;
+  renderStats();
+}
+
+function render(){
+  tbody.innerHTML=DATA.map(r=>`
+  <tr data-key="${r.__key}">
+    <td><input type="checkbox" class="sel"></td>
+    <td>${r.call_date}</td>
+    <td><span class="badge">${r.user||""}</span></td>
+    <td>${r.phone_number_dialed}</td>
+    <td>${r.status_name}</td>
+    <td><textarea data-f="q">${r.q||""}</textarea></td>
+    <td><textarea data-f="r">${r.r||""}</textarea></td>
+    <td>
+      <button class="save-btn ${r.validated?'saved':''}" onclick="validateRow(this)">
+        ${r.validated?' Validé':' Valider'}
+      </button>
+    </td>
+  </tr>`).join("");
+  renderStats();
+}
+
+function exportExcel(){
+  const ws=XLSX.utils.json_to_sheet(DATA);
+  const wb=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb,ws,"reporting");
+  XLSX.writeFile(wb,"crm_reporting.xlsx");
+}
+
+render();
+renderHistory();
+</script>
+
+</body>
+</html>
